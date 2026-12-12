@@ -146,12 +146,26 @@ local function extractSenseCandidates(dict_popup)
                         word = type(result.word) == "string" and result.word or nil,
                         text = text,
                         display_text = result.definition,
+                        is_html = result.is_html == true,
                     })
                 end
             end
         end
     end
     return candidates
+end
+
+local function getDisplayText(candidate)
+    -- Keep the dictionary's original plain-text formatting for the reader. HTML
+    -- entries need the normalized text because InfoMessage does not render HTML.
+    local text = candidate.is_html and candidate.text or candidate.display_text
+    if type(text) ~= "string" or text == "" then
+        return candidate.text
+    end
+    if #text > MAX_CANDIDATE_CHARS then
+        text = truncateUtf8(text, MAX_CANDIDATE_CHARS - #"…") .. "…"
+    end
+    return text
 end
 
 local function normalizeContext(word, previous, following)
@@ -297,7 +311,7 @@ function SensePicker:chooseSense(dict_popup)
                 return
             end
             UIManager:show(InfoMessage:new{
-                text = T(_("Meaning of “%1” in this context:\n\n%2"), word, result.candidate.text),
+                text = T(_("Meaning of “%1” in this context:\n\n%2"), word, getDisplayText(result.candidate)),
             })
         end)
     end)
