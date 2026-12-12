@@ -187,6 +187,11 @@ local function normalizeContext(word, previous, following)
     return context
 end
 
+local function hasSurroundingText(previous, following)
+    return (type(previous) == "string" and previous:match("%S") ~= nil)
+        or (type(following) == "string" and following:match("%S") ~= nil)
+end
+
 function SensePicker:getReadingContext()
     local highlight = self.ui and self.ui.highlight
     if not highlight or type(highlight.getSelectedWordContext) ~= "function" then
@@ -287,11 +292,11 @@ function SensePicker:chooseSense(dict_popup)
     end
 
     local previous, following = self:getReadingContext()
-    local context = normalizeContext(word, previous, following)
-    if context == "" then
+    if not hasSurroundingText(previous, following) then
         UIManager:show(InfoMessage:new{ text = outcomeMessage("missing_context") })
         return
     end
+    local context = normalizeContext(word, previous, following)
 
     local api_key = G_reader_settings:readSetting("sensepicker_typesafe_api_key")
     if type(api_key) ~= "string" or api_key == "" then
