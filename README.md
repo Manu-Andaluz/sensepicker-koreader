@@ -2,7 +2,7 @@
 
 A KOReader plugin for choosing the dictionary meaning that best fits the sentence you are reading, using a System One decision model.
 
-> **Status:** the plugin can preview selected-word context; dictionary sense extraction and model selection are still in progress.
+> **Status:** the plugin extracts bounded dictionary senses and can ask TypeSafe Jev to choose among them. The e-reader UI and live API flow still need on-device verification.
 
 ## The idea
 
@@ -29,13 +29,13 @@ A System One model returns a structured choice; it does not write a definition. 
 
 - KOReader installed on a supported device.
 - An installed dictionary that provides usable sense entries.
-- Network access and a TypeSafe API key for the first Jev-backed MVP.
+- Network access and a TypeSafe API key for the first Jev-backed MVP. Enter or remove the key from SensePicker settings in KOReader; it is stored in KOReader's local settings.
 
 The plugin should use KOReader's plugin and dictionary-popup interfaces so the same code can work across supported KOReader devices. Kindle Paperwhite 12th-generation use depends first on whether the device's firmware can run KOReader; that installation constraint is separate from the plugin.
 
 ## Privacy
 
-A lookup needs to send the selected word, limited surrounding text, and candidate dictionary senses to the configured model provider. The MVP should avoid sending the whole book, avoid storing lookup context by default, and make the network request clear to the reader.
+A lookup sends a selected word of at most 120 bytes, up to 600 bytes of surrounding text, and up to eight candidate dictionary senses (each capped at 1,200 bytes) to TypeSafe Jev when the reader taps **Meaning in context**. Longer word lookups are skipped. The plugin does not send the whole book or store lookup context. The API key is stored in KOReader's local settings and is sent only as the request's bearer credential.
 
 ## Planned project layout
 
@@ -49,7 +49,7 @@ sensepicker-koreader/
 
 See [FEATURES.md](FEATURES.md) for the implemented behavior and remaining MVP work.
 
-The plugin registers a **Meaning in context** dictionary-popup action and can capture a bounded passage around the selected word using KOReader's reading-context helper. It currently displays that passage for inspection; dictionary sense extraction and the Jev provider adapter are the next implementation steps. The linked AI Dictionary for KOReader is a useful reference for the general reading workflow; SensePicker has a narrower goal and uses its own implementation.
+The plugin registers a **Meaning in context** dictionary-popup action, extracts bounded candidate senses from KOReader's dictionary results, and submits a typed choice request to TypeSafe Jev. It presents the selected dictionary text while leaving KOReader's normal dictionary popup available. Uncertain choices and provider errors leave the regular results as the fallback. The linked AI Dictionary for KOReader is a useful reference for the general reading workflow; SensePicker has a narrower goal and uses its own implementation.
 
 ## License
 

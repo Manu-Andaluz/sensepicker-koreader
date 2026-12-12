@@ -1,7 +1,12 @@
 local _ = require("gettext")
 local InfoMessage = require("ui/widget/infomessage")
+local InputDialog = require("ui/widget/inputdialog")
+local NetworkMgr = require("ui/network/manager")
+local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local T = require("ffi/util").template
+local Jev = require("jev")
 
 local SensePicker = WidgetContainer:extend{
     name = "sensepicker",
@@ -9,6 +14,9 @@ local SensePicker = WidgetContainer:extend{
 
 function SensePicker:init()
     self:registerDictionaryAction()
+    if self.ui and self.ui.menu and self.ui.menu.registerToMainMenu then
+        self.ui.menu:registerToMainMenu(self)
+    end
 end
 
 function SensePicker:registerDictionaryAction()
@@ -29,15 +37,41 @@ function SensePicker:registerDictionaryAction()
                 and dict_popup.lookupword ~= ""
         end,
         callback = function(dict_popup)
-            plugin:showLookupMessage(dict_popup)
+            plugin:chooseSense(dict_popup)
         end,
     })
 end
 
 local MAX_CONTEXT_WORDS = 15
 local MAX_CONTEXT_CHARS = 600
+local MAX_WORD_CHARS = 120
 local MAX_CANDIDATES = 8
 local MAX_CANDIDATE_CHARS = 1200
+local MIN_CONFIDENCE = 0.65
+
+local function truncateUtf8(text, max_bytes)
+    if #text <= max_bytes then
+        return text
+    end
+    local prefix = text:sub(1, max_bytes)
+    local scan = #prefix
+    while scan > 0 do
+        local byte = prefix:byte(scan)
+        if byte < 0x80 or byte > 0xBF then
+            break
+        end
+        scan = scan - 1
+    end
+    if scan == 0 then
+        return ""
+    end
+    local lead = prefix:byte(scan)
+    local expected = lead >= 0xF0 and 4 or lead >= 0xE0 and 3 or lead >= 0xC2 and 2 or 1
+    if #prefix - scan + 1 ~= expected then
+        prefix = prefix:sub(1, scan - 1)
+    end
+    return prefix
+end
 
 local function normalizeDefinitionText(definition, is_html)
     if type(definition) ~= "string" then
@@ -134,7 +168,7 @@ local function normalizeContext(word, previous, following)
 
     local context = table.concat(parts, " "):gsub("%s+", " "):match("^%s*(.-)%s*$")
     if #context > MAX_CONTEXT_CHARS then
-        context = context:sub(1, MAX_CONTEXT_CHARS):gsub("%s+%S*$", "") .. "…"
+        context = truncateUtf8(context, MAX_CONTEXT_CHARS - #"…"):gsub("%s+%S*$", "") .. "…"
     end
     return context
 end
@@ -152,23 +186,121 @@ function SensePicker:getReadingContext()
     return previous, following
 end
 
-function SensePicker:showLookupMessage(dict_popup)
+function SensePicker:addToMainMenu(menu_items)
+    menu_items.sensepicker_settings = {
+        text = _("SensePicker settings"),
+        sub_item_table = {
+            {
+                text = _("Set TypeSafe API key"),
+                callback = function()
+                    self:showApiKeyDialog()
+                end,
+            },
+            {
+                text = _("Remove TypeSafe API key"),
+                enabled_func = function()
+                    return G_reader_settings:readSetting("sensepicker_typesafe_api_key") ~= nil
+                end,
+                callback = function()
+                    G_reader_settings:delSetting("sensepicker_typesafe_api_key")
+                    UIManager:show(InfoMessage:new{ text = _("TypeSafe API key removed.") })
+                end,
+            },
+        },
+    }
+end
+
+function SensePicker:showApiKeyDialog()
+    local dialog
+    dialog = InputDialog:new{
+        title = _("TypeSafe API key"),
+        input = "",
+        text_type = "password",
+        buttons = {
+            {
+                {
+                    text = _("Cancel"),
+                    id = "close",
+                    callback = function()
+                        UIManager:close(dialog)
+                    end,
+                },
+                {
+                    text = _("Save"),
+                    is_enter_default = true,
+                    callback = function()
+                        local api_key = dialog:getInputText():match("^%s*(.-)%s*$")
+                        UIManager:close(dialog)
+                        if api_key ~= "" then
+                            G_reader_settings:saveSetting("sensepicker_typesafe_api_key", api_key)
+                            UIManager:show(InfoMessage:new{ text = _("TypeSafe API key saved in KOReader settings.") })
+                        end
+                    end,
+                },
+            },
+        },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+local function outcomeMessage(outcome)
+    local messages = {
+        missing_credentials = _("Set your TypeSafe API key in SensePicker settings to use this feature."),
+        missing_context = _("Could not read enough surrounding text for this lookup."),
+        word_too_long = _("The selected lookup is too long to send safely. The regular dictionary results remain available."),
+        no_candidates = _("No usable dictionary senses were found. The regular lookup is still available."),
+        uncertain = _("The sense choice is uncertain. The regular dictionary results remain available."),
+        network_error = _("Could not connect to TypeSafe. Check the network and try again."),
+        http_error = _("TypeSafe could not complete the request. Check your API key and try again."),
+        invalid_choice = _("TypeSafe returned a choice that does not match the dictionary results."),
+        invalid_response = _("TypeSafe returned an unreadable response."),
+        request_error = _("Could not prepare the TypeSafe request."),
+    }
+    return messages[outcome] or _("Meaning in context could not be selected. The regular lookup is still available.")
+end
+
+function SensePicker:chooseSense(dict_popup)
     local word = dict_popup.lookupword or dict_popup.word or ""
+    if #word > MAX_WORD_CHARS then
+        UIManager:show(InfoMessage:new{ text = outcomeMessage("word_too_long") })
+        return
+    end
     local candidates = extractSenseCandidates(dict_popup)
+    if #candidates == 0 then
+        UIManager:show(InfoMessage:new{ text = outcomeMessage("no_candidates") })
+        return
+    end
+
     local previous, following = self:getReadingContext()
     local context = normalizeContext(word, previous, following)
-    local text
-    if context ~= "" then
-        text = T(_("Context for “%1”:\n%2"), word, context)
-    else
-        text = T(_("Could not read surrounding context for “%1”."), word)
+    if context == "" then
+        UIManager:show(InfoMessage:new{ text = outcomeMessage("missing_context") })
+        return
     end
-    if #candidates == 0 then
-        text = text .. "\n\n" .. _("No usable dictionary senses were found.")
-    else
-        text = text .. "\n\n" .. T(_("Found %1 dictionary sense candidates."), #candidates)
+
+    local api_key = G_reader_settings:readSetting("sensepicker_typesafe_api_key")
+    if type(api_key) ~= "string" or api_key == "" then
+        UIManager:show(InfoMessage:new{ text = outcomeMessage("missing_credentials") })
+        return
     end
-    UIManager:show(InfoMessage:new{ text = text })
+
+    NetworkMgr:runWhenOnline(function()
+        Trapper:wrap(function()
+            local result, err = Jev.chooseSense(word, context, candidates, api_key)
+            if not result then
+                UIManager:show(InfoMessage:new{ text = outcomeMessage(err) })
+                return
+            end
+            if result.confidence < MIN_CONFIDENCE then
+                UIManager:show(InfoMessage:new{ text = outcomeMessage("uncertain") })
+                return
+            end
+            UIManager:show(InfoMessage:new{
+                text = T(_("Meaning of “%1” in this context:\n\n%2"), word, result.candidate.text),
+            })
+        end)
+    end)
 end
 
 return SensePicker
