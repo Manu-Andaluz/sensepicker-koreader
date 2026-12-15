@@ -71,18 +71,29 @@ local function parseChoice(response_body, candidates)
         return nil, "invalid_choice"
     end
     local probability_count = 0
+    local probability_total = 0
+    local highest_probability = -1
     for id, probability in pairs(answer.probabilities) do
         if not expected[id] or type(probability) ~= "number" or probability < 0 or probability > 1 then
             return nil, "invalid_response"
         end
         probability_count = probability_count + 1
+        probability_total = probability_total + probability
+        if probability > highest_probability then
+            highest_probability = probability
+        end
     end
     for id in pairs(expected) do
         if type(answer.probabilities[id]) ~= "number" then
             return nil, "invalid_response"
         end
     end
-    if probability_count ~= #candidates then
+    -- The API returns a probability for every option and defines `choice` as
+    -- the top option. Allow minor rounding while rejecting inconsistent data.
+    if probability_count ~= #candidates
+        or math.abs(probability_total - 1) > 0.01
+        or answer.probabilities[answer.choice] < highest_probability
+    then
         return nil, "invalid_response"
     end
 
